@@ -11,6 +11,6 @@ A student-focused money management application for tracking transactions and wor
 ## Local setup
 
 1. Place the project folder in your local PHP server's web root.
-2. Create a MySQL database named `pocketmate`.
-3. Update the connection settings in `config/db.php` for your local database.
+2. Start the local database with `tools/database/start-mysql.cmd` and initialize an empty `pocketmate` database with the schema in `database/schema.sql`.
+3. Confirm `config/db.php` matches your local MySQL settings (the included controls use port 3308 on XAMPP).
 4. Open the project through your local web server.

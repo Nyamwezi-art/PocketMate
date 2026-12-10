@@ -1,5 +1,5 @@
 <?php
-include __DIR__ . "/config/db.php";
+// Send visitors to the actual PocketMate sign-in screen.
+header('Location: login.php');
+exit;
 
-echo "PocketMate running ✔️";
-?>
