@@ -1,39 +1,31 @@
 <?php
 session_start();
-include __DIR__ . "/config/db.php";
+require_once __DIR__ . "/config/db.php";
+$error = "";
 
 if (isset($_POST['login'])) {
+    $email = trim($_POST['email'] ?? '');
+    $password = (string)($_POST['password'] ?? '');
+    $stmt = $conn->prepare('SELECT id, name, email, password FROM users WHERE email = ? LIMIT 1');
+    $stmt->bind_param('s', $email);
+    $stmt->execute();
+    $user = $stmt->get_result()->fetch_assoc();
 
-    $email = $_POST['email'];
-    $password = $_POST['password'];
-
-    $result = $conn->query("SELECT * FROM users WHERE email='$email'");
-
-    if ($result->num_rows > 0) {
-        $user = $result->fetch_assoc();
-
-        if (password_verify($password, $user['password'])) {
-
-            $_SESSION['user_id'] = $user['id'];
-            $_SESSION['user_name'] = $user['name'];
-
-            header("Location: dashboard.php");
-            exit();
-        } else {
-            $error = "Wrong password";
-        }
-    } else {
-        $error = "User not found";
+    if ($user && password_verify($password, (string)$user['password'])) {
+        session_regenerate_id(true);
+        $_SESSION['user_id'] = (int)$user['id'];
+        $_SESSION['user_name'] = $user['name'];
+        header('Location: dashboard.php');
+        exit();
     }
+    $error = 'Invalid email or password.';
 }
 ?>
 
 <h2>Login</h2>
-
-<form method="POST">
-    <input type="email" name="email" placeholder="Email"><br><br>
-    <input type="password" name="password" placeholder="Password"><br><br>
+<form method="POST" autocomplete="on">
+    <input type="email" name="email" placeholder="Email" autocomplete="username" required><br><br>
+    <input type="password" name="password" placeholder="Password" autocomplete="current-password" required><br><br>
     <button name="login">Login</button>
 </form>
-
-<p style="color:red;"><?php echo $error ?? ''; ?></p>
+<p style="color:red;"><?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?></p>
