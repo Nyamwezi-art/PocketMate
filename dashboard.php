@@ -1,317 +1,47 @@
 <?php
 session_start();
-include __DIR__ . "/config/db.php";
-
-if (!isset($_SESSION['user_id'])) {
-    header("Location: login.php");
-    exit();
-}
-
-$user_id = $_SESSION['user_id'];
-
-/* TOTALS */
-$income = $conn->query("
-    SELECT SUM(amount) AS total 
-    FROM transactions 
-    WHERE user_id=$user_id AND type='income'
-")->fetch_assoc()['total'] ?? 0;
-
-$expense = $conn->query("
-    SELECT SUM(amount) AS total 
-    FROM transactions 
-    WHERE user_id=$user_id AND type='expense'
-")->fetch_assoc()['total'] ?? 0;
-
-$balance = $income - $expense;
-
-/* MONTH */
+require_once __DIR__ . '/config/db.php';
+if (!isset($_SESSION['user_id'])) { header('Location: login.php'); exit(); }
+$userId = (int)$_SESSION['user_id'];
 $month = date('Y-m');
 
-$income_month = $conn->query("
-    SELECT SUM(amount) AS total 
-    FROM transactions 
-    WHERE user_id=$user_id 
-    AND type='income'
-    AND DATE_FORMAT(created_at, '%Y-%m') = '$month'
-")->fetch_assoc()['total'] ?? 0;
-
-$expense_month = $conn->query("
-    SELECT SUM(amount) AS total 
-    FROM transactions 
-    WHERE user_id=$user_id 
-    AND type='expense'
-    AND DATE_FORMAT(created_at, '%Y-%m') = '$month'
-")->fetch_assoc()['total'] ?? 0;
-
-$balance_month = $income_month - $expense_month;
-
-/* RECENT */
-$recent = $conn->query("
-    SELECT * FROM transactions 
-    WHERE user_id=$user_id 
-    ORDER BY created_at DESC 
-    LIMIT 5
-");
-
-/* CATEGORY */
-$cat_labels = [];
-$cat_values = [];
-
-$cat_result = $conn->query("
-    SELECT category, SUM(amount) AS total
-    FROM transactions
-    WHERE user_id=$user_id AND type='expense'
-    GROUP BY category
-");
-
-while ($row = $cat_result->fetch_assoc()) {
-    $cat_labels[] = $row['category'];
-    $cat_values[] = $row['total'];
-}
-
-/* SMART INSIGHTS */
-$insight = [];
-<div class="section">
-    <h3>🔔 Budget Status</h3>
-
-    <?php if ($budget > 0) { ?>
-        <p>Monthly Budget: <?php echo $budget; ?></p>
-        <p><?php echo $budget_alert; ?></p>
-    <?php } else { ?>
-        <p>⚠️ No budget set for this month.</p>
-    <?php } ?>
-</div>
-
-if ($income == 0 && $expense == 0) {
-    $insight[] = "💡 Start tracking your money.";
-}
-
-if ($expense > $income && $income > 0) {
-    $insight[] = "⚠️ You are spending more than you earn.";
-}
-
-if ($income > 0 && $expense > ($income * 0.7)) {
-    $insight[] = "⚠️ You have used over 70% of your income.";
-}
-
-if ($balance < 500 && $income > 0) {
-    $insight[] = "⚠️ Low balance warning!";
-}
-
-if ($income > 0 && $expense < ($income * 0.5)) {
-    $insight[] = "✅ Great saving habits this month!";
-}
-
-if (empty($insight)) {
-    $insight[] = "📊 Your finances look stable.";
-}
-$budget = $conn->query("
-    SELECT amount FROM budgets 
-    WHERE user_id=$user_id 
-    AND month='$month'
-")->fetch_assoc()['amount'] ?? 0;
-
-$budget_alert = "";
-
-if ($budget > 0 && $expense_month > $budget) {
-    $budget_alert = "🚨 You have exceeded your monthly budget!";
-} elseif ($budget > 0 && $expense_month > ($budget * 0.8)) {
-    $budget_alert = "⚠️ You are close to your budget limit.";
-} elseif ($budget > 0) {
-    $budget_alert = "✅ You are within your budget.";
-}
+$totals = $conn->prepare("SELECT type, COALESCE(SUM(amount),0) AS amount FROM transactions WHERE user_id=? GROUP BY type");
+$totals->bind_param('i', $userId); $totals->execute();
+$income = 0.0; $expense = 0.0;
+foreach ($totals->get_result()->fetch_all(MYSQLI_ASSOC) as $row) { if ($row['type']==='income') $income=(float)$row['amount']; else $expense=(float)$row['amount']; }
+$balance = $income - $expense;
+$monthly = $conn->prepare("SELECT type, COALESCE(SUM(amount),0) AS amount FROM transactions WHERE user_id=? AND DATE_FORMAT(created_at,'%Y-%m')=? GROUP BY type");
+$monthly->bind_param('is',$userId,$month); $monthly->execute();
+$incomeMonth=0.0; $expenseMonth=0.0;
+foreach ($monthly->get_result()->fetch_all(MYSQLI_ASSOC) as $row) { if($row['type']==='income') $incomeMonth=(float)$row['amount']; else $expenseMonth=(float)$row['amount']; }
+$balanceMonth=$incomeMonth-$expenseMonth;
+$budgetStmt=$conn->prepare('SELECT amount FROM budgets WHERE user_id=? AND month=? LIMIT 1');
+$budgetStmt->bind_param('is',$userId,$month);$budgetStmt->execute();
+$budgetRow=$budgetStmt->get_result()->fetch_assoc();$budget=(float)($budgetRow['amount']??0);
+$recentStmt=$conn->prepare('SELECT id,type,amount,category,note,created_at FROM transactions WHERE user_id=? ORDER BY created_at DESC LIMIT 6');
+$recentStmt->bind_param('i',$userId);$recentStmt->execute();$recent=$recentStmt->get_result();
+$catStmt=$conn->prepare("SELECT category,SUM(amount) AS total FROM transactions WHERE user_id=? AND type='expense' AND DATE_FORMAT(created_at,'%Y-%m')=? GROUP BY category ORDER BY total DESC LIMIT 6");
+$catStmt->bind_param('is',$userId,$month);$catStmt->execute();$catResult=$catStmt->get_result();$catLabels=[];$catValues=[];
+while($row=$catResult->fetch_assoc()){$catLabels[]=$row['category']?:'Other';$catValues[]=(float)$row['total'];}
+$insight=$incomeMonth<=0&&$expenseMonth<=0?'Add your first transaction to see your monthly picture.':($expenseMonth>$incomeMonth?'Spending is above income this month. Review the latest expenses.':($incomeMonth>0&&$expenseMonth>$incomeMonth*.7?'You have used over 70% of this month’s income.':'Your month is currently within a healthy range.'));
+$budgetMessage=$budget<=0?'Set a monthly budget to track your spending limit.':($expenseMonth>$budget?'You have passed this month’s budget.':($expenseMonth>=$budget*.8?'You are close to your monthly budget.':'You are within your budget.'));
+$escape=static fn($value)=>htmlspecialchars((string)$value,ENT_QUOTES,'UTF-8');
+$money=static fn($value)=>'KES '.number_format((float)$value,2);
 ?>
-
-<!DOCTYPE html>
-<html>
-<head>
-<title>PocketMate</title>
-
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PocketMate · Money overview</title>
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-
 <style>
-body{
-    margin:0;
-    font-family:Arial;
-    background:#f4f6f9;
-}
-
-.topbar{
-    background:#111;
-    color:white;
-    padding:15px;
-    display:flex;
-    justify-content:space-between;
-}
-
-.topbar a{
-    color:white;
-    margin-left:10px;
-    text-decoration:none;
-}
-
-.main{
-    padding:15px;
-}
-
-.cards{
-    display:flex;
-    gap:10px;
-    flex-wrap:wrap;
-}
-
-.card{
-    flex:1;
-    min-width:120px;
-    background:white;
-    padding:15px;
-    border-radius:10px;
-    text-align:center;
-    box-shadow:0 2px 5px rgba(0,0,0,0.1);
-}
-
-.income{background:#2196F3;color:white;}
-.expense{background:#f44336;color:white;}
-.balance{background:#4CAF50;color:white;}
-
-.section{
-    margin-top:20px;
-    background:white;
-    padding:15px;
-    border-radius:10px;
-    box-shadow:0 2px 5px rgba(0,0,0,0.05);
-}
-
-a.action{
-    margin-left:10px;
-    text-decoration:none;
-    font-size:13px;
-}
-
-.edit{color:#2196F3;}
-.delete{color:#f44336;}
-
-@media(max-width:768px){
-    .cards{
-        flex-direction:column;
-    }
-}
-</style>
-
-</head>
-
-<body>
-
-<div class="topbar">
-    <div><b>PocketMate</b></div>
-    <div>
-        <a href="dashboard.php">Home</a>
-        <a href="add_transaction.php">Add</a>
-        <a href="budget.php">Budget</a>
-        <a href="logout.php">Logout</a>
-    </div>
-</div>
-
-<div class="main">
-
-<h2>Welcome, <?php echo $_SESSION['user_name']; ?> 👋</h2>
-
-<!-- SMART INSIGHTS -->
-<div class="section">
-    <h3>🧠 Smart Insights</h3>
-    <?php foreach ($insight as $msg) { ?>
-        <p><?php echo $msg; ?></p>
-    <?php } ?>
-</div>
-
-<!-- MAIN CARDS -->
-<div class="cards">
-
-    <div class="card income">
-        Income<br><?php echo $income; ?>
-    </div>
-
-    <div class="card expense">
-        Expense<br><?php echo $expense; ?>
-    </div>
-
-    <div class="card balance">
-        Balance<br><?php echo $balance; ?>
-    </div>
-
-</div>
-
-<!-- MONTHLY -->
-<div class="section">
-    <h3>📅 This Month</h3>
-
-    <div class="cards">
-
-        <div class="card income">Income<br><?php echo $income_month; ?></div>
-        <div class="card expense">Expense<br><?php echo $expense_month; ?></div>
-        <div class="card balance">Balance<br><?php echo $balance_month; ?></div>
-
-    </div>
-</div>
-
-<!-- BAR CHART -->
-<div class="section">
-    <h3>📊 Income vs Expense</h3>
-    <canvas id="barChart"></canvas>
-</div>
-
-<!-- PIE CHART -->
-<div class="section">
-    <h3>🍕 Spending by Category</h3>
-    <canvas id="pieChart"></canvas>
-</div>
-
-<!-- RECENT -->
-<div class="section">
-    <h3>🧾 Recent Transactions</h3>
-
-    <?php while ($row = $recent->fetch_assoc()) { ?>
-        <p>
-            <?php echo $row['type']; ?> - 
-            <?php echo $row['amount']; ?> 
-            (<?php echo $row['category']; ?>)
-
-            <a class="action edit" href="edit_transaction.php?id=<?php echo $row['id']; ?>">✏️ Edit</a>
-
-            <a class="action delete" href="delete_transaction.php?id=<?php echo $row['id']; ?>" onclick="return confirm('Delete?')">❌ Delete</a>
-        </p>
-    <?php } ?>
-</div>
-
-</div>
-
-<!-- CHARTS -->
-<script>
-const income = <?php echo $income; ?>;
-const expense = <?php echo $expense; ?>;
-
-new Chart(document.getElementById('barChart'), {
-    type: 'bar',
-    data: {
-        labels: ['Income', 'Expense'],
-        datasets: [{
-            data: [income, expense],
-            backgroundColor: ['#2196F3', '#f44336']
-        }]
-    }
-});
-
-new Chart(document.getElementById('pieChart'), {
-    type: 'pie',
-    data: {
-        labels: <?php echo json_encode($cat_labels); ?>,
-        datasets: [{
-            data: <?php echo json_encode($cat_values); ?>,
-            backgroundColor: ['#ff6384','#36a2eb','#ffce56','#4bc0c0','#9966ff','#ff9f40']
-        }]
-    }
-});
-</script>
-
-</body>
-</html> 
+:root{--ink:#17221f;--muted:#718078;--paper:#f4f7f5;--white:#fff;--line:#e6ece8;--green:#2c775b;--mint:#e7f3eb;--orange:#f3a65b;--red:#bd6257;--shadow:0 14px 38px rgba(24,53,39,.07)}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.55 Inter,Segoe UI,Arial,sans-serif}.app{min-height:100vh;display:grid;grid-template-columns:244px 1fr}.side{background:#173b30;color:#e8f1eb;padding:28px 18px;display:flex;flex-direction:column;gap:30px}.brand{font-size:20px;font-weight:800;letter-spacing:-.5px;padding:0 12px}.brand em{font-style:normal;color:#8fcea5}.side-label{padding:0 12px;color:#a7c4b2;text-transform:uppercase;font-size:10px;letter-spacing:1.8px}.nav{display:grid;gap:7px}.nav a{color:#d7e5dc;padding:11px 12px;border-radius:11px;text-decoration:none;display:flex;gap:11px;align-items:center}.nav a:hover,.nav a.active{background:#ffffff1b;color:white}.side-foot{margin-top:auto;padding:14px 12px;color:#bed1c4;font-size:12px;border-top:1px solid #ffffff25}.main{padding:38px clamp(20px,4vw,56px);max-width:1500px;width:100%;margin:auto}.top{display:flex;justify-content:space-between;align-items:center;gap:18px;margin-bottom:28px}.eyebrow{font-size:11px;letter-spacing:1.8px;color:var(--green);font-weight:750;text-transform:uppercase;margin:0 0 7px}.top h1{font-size:clamp(26px,3vw,38px);letter-spacing:-1.2px;line-height:1.12;margin:0}.sub{color:var(--muted);margin:8px 0 0}.actions{display:flex;gap:10px;flex-wrap:wrap}.btn{border:0;border-radius:10px;text-decoration:none;font-weight:700;padding:11px 15px;background:var(--green);color:white}.btn.light{background:white;border:1px solid var(--line);color:var(--ink)}.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.metric,.panel{background:var(--white);border:1px solid var(--line);border-radius:18px;box-shadow:var(--shadow)}.metric{padding:22px;min-height:144px;position:relative;overflow:hidden}.metric:after{content:'';position:absolute;width:92px;height:92px;border-radius:50%;right:-24px;top:-25px;background:var(--mint)}.metric small{display:block;color:var(--muted);font-weight:650}.metric strong{position:relative;z-index:1;display:block;font-size:27px;letter-spacing:-.6px;margin:11px 0 3px}.metric span{font-size:12px;color:var(--muted)}.lower{display:grid;grid-template-columns:1.2fr .8fr;gap:16px;margin-top:18px}.panel{padding:22px}.panel-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:14px}.panel h2{font-size:17px;margin:0;letter-spacing:-.3px}.panel p{margin:5px 0 0;color:var(--muted);font-size:13px}.insight{background:#edf6ef;border:1px solid #d9eadf;color:#285a43;border-radius:13px;padding:14px 16px;margin-top:18px}.budget-track{height:9px;background:#edf1ee;border-radius:8px;overflow:hidden;margin:15px 0 8px}.budget-track i{display:block;height:100%;max-width:100%;background:var(--green);border-radius:8px}.transactions{width:100%;border-collapse:collapse}.transactions td{padding:13px 8px;border-top:1px solid var(--line);vertical-align:middle}.transactions td:first-child{padding-left:0}.transactions td:last-child{text-align:right;white-space:nowrap}.type{display:inline-flex;border-radius:20px;padding:4px 9px;font-size:11px;font-weight:750;text-transform:capitalize}.type.income{background:#e7f3eb;color:#286c4f}.type.expense{background:#fff0ed;color:#aa4e45}.empty{padding:24px 0;color:var(--muted);text-align:center}.chart-wrap{height:260px;position:relative}.quick{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:18px}.quick a{border:1px solid var(--line);border-radius:12px;padding:13px;color:var(--ink);text-decoration:none;font-weight:700}.quick a:hover{border-color:#acd0b7;background:#f8fbf8}@media(max-width:980px){.app{grid-template-columns:76px 1fr}.side{align-items:center;padding:22px 10px}.brand{font-size:0;padding:0}.brand:after{content:'P';font-size:20px}.side-label,.nav a span,.side-foot{display:none}.nav a{justify-content:center;font-size:20px}.lower{grid-template-columns:1fr}}@media(max-width:680px){.app{display:block}.side{position:sticky;top:0;z-index:3;height:auto;flex-direction:row;justify-content:space-between;padding:12px 16px}.brand{font-size:18px}.brand:after{display:none}.nav{display:flex}.nav a{font-size:17px;padding:8px 10px}.nav a span{display:none}.main{padding:24px 16px}.top{align-items:flex-start;flex-direction:column}.metrics{grid-template-columns:1fr}.metric{min-height:116px;padding:18px}.lower{grid-template-columns:1fr}.panel{padding:17px}.transactions td:nth-child(3){display:none}}
+</style></head>
+<body><div class="app">
+<aside class="side"><div class="brand">Pocket<em>Mate</em></div><div><div class="side-label">Workspace</div><nav class="nav"><a class="active" href="dashboard.php">◫ <span>Overview</span></a><a href="add_transaction.php">＋ <span>Add transaction</span></a><a href="budget.php">◷ <span>Budget</span></a></nav></div><div class="side-foot">Signed in as<br><strong><?= $escape($_SESSION['user_name']??'Ezra Khisa') ?></strong><br><br>Personal finance, made clear.</div><a class="nav" href="logout.php" style="color:#e6b9b3;text-decoration:none;padding:0 12px">↗ <span>Sign out</span></a></aside>
+<main class="main"><header class="top"><div><p class="eyebrow">Personal finance · <?= date('F Y') ?></p><h1>Good <?= (int)date('G')<12?'morning':((int)date('G')<17?'afternoon':'evening') ?>, <?= $escape(explode(' ',trim($_SESSION['user_name']??'Ezra Khisa'))[0]) ?>.</h1><p class="sub">Your money at a glance. Keep the next decision simple.</p></div><div class="actions"><a class="btn light" href="budget.php">Manage budget</a><a class="btn" href="add_transaction.php">＋ Add transaction</a></div></header>
+<section class="metrics"><article class="metric"><small>Total income</small><strong><?= $money($income) ?></strong><span><?= $money($incomeMonth) ?> this month</span></article><article class="metric"><small>Total spending</small><strong><?= $money($expense) ?></strong><span><?= $money($expenseMonth) ?> this month</span></article><article class="metric"><small>Available balance</small><strong><?= $money($balance) ?></strong><span><?= $money($balanceMonth) ?> change this month</span></article></section>
+<div class="insight"><strong>Money note</strong> · <?= $escape($insight) ?></div>
+<section class="lower"><article class="panel"><div class="panel-head"><div><h2>Recent activity</h2><p>Your latest recorded transactions</p></div></div><div style="overflow:auto"><table class="transactions"><tbody><?php if($recent->num_rows===0): ?><tr><td class="empty" colspan="3">No transactions yet. Add your first one to get started.</td></tr><?php endif; ?><?php while($row=$recent->fetch_assoc()): ?><tr><td><strong><?= $escape($row['category']?:'Uncategorised') ?></strong><br><small style="color:var(--muted)"><?= $escape($row['note']?:date('d M Y',strtotime($row['created_at']))) ?></small></td><td><span class="type <?= $row['type']==='income'?'income':'expense' ?>"><?= $escape($row['type']) ?></span></td><td><strong><?= $row['type']==='income'?'+':'−' ?><?= $money($row['amount']) ?></strong><br><a href="edit_transaction.php?id=<?= (int)$row['id'] ?>">Edit</a> · <a href="delete_transaction.php?id=<?= (int)$row['id'] ?>" onclick="return confirm('Delete this transaction?')">Delete</a></td></tr><?php endwhile; ?></tbody></table></div></article>
+<div style="display:grid;gap:16px"><article class="panel"><div class="panel-head"><div><h2>Monthly budget</h2><p><?= $escape($budgetMessage) ?></p></div></div><?php if($budget>0): ?><strong><?= $money($expenseMonth) ?> <small style="color:var(--muted)">of <?= $money($budget) ?></small></strong><div class="budget-track"><i style="width:<?= min(100,round($expenseMonth/$budget*100)) ?>%"></i></div><small style="color:var(--muted)"><?= number_format(min(100,$expenseMonth/$budget*100),0) ?>% used</small><?php else: ?><a class="btn light" href="budget.php">Set a monthly budget</a><?php endif; ?></article><article class="panel"><div class="panel-head"><div><h2>Spending by category</h2><p>This month</p></div></div><div class="chart-wrap"><canvas id="spendingChart"></canvas></div></article></div></section>
+</main></div><script>const canvas=document.getElementById('spendingChart');if(canvas){new Chart(canvas,{type:'doughnut',data:{labels:<?= json_encode($catLabels,JSON_HEX_TAG|JSON_HEX_AMP|JSON_HEX_APOS|JSON_HEX_QUOT) ?>,datasets:[{data:<?= json_encode($catValues) ?>,backgroundColor:['#2c775b','#f3a65b','#7098bd','#bd6257','#98b986','#9a8db8'],borderWidth:0,hoverOffset:5}]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{position:'bottom',labels:{usePointStyle:true,padding:16}}},cutout:'66%'}})}</script></body></html>
